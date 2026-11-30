@@ -75,6 +75,9 @@ import { z } from 'zod';
     일정 삭제하기
     DELETE /api/orgs/{ORG_ID}/events/{EVENT_ID}
 
+    일정 일괄 교체하기
+    PUT /api/orgs/{ORG_ID}/events
+
     스키마, 동반 타입은 각각 z.object(또는 extend), z.infer<S>로 정의할 것.
  */
 
@@ -636,6 +639,8 @@ export const GetOrgContract = oc
  * @query to            조회 종료 시각 (ISO 8601)
  * @query participantId 해당 유저가 참여자인 일정만
  * @query createdBy     해당 유저가 만든 일정만
+ * @query participants  참여자 집합이 이 유저 식별자 배열과 정확히 같은 일정만 (순서와 중복은 무시).
+ *                      배열은 값이 하나여도 배열 형태로 보내야 한다 (participants[0]=…).
  * @returns 200 OK - 일정 목록
  * @throws 400 쿼리 형식 오류 (예: from이 to보다 늦음)
  * @throws 401 세션 없음 또는 만료
@@ -651,6 +656,7 @@ export const ListEventsQuery = z.object({
     to: DateTime.optional(),
     participantId: Id.optional(),
     createdBy: Id.optional(),
+    participants: z.array(Id).min(1).optional(),
 }).refine(
     (q) => q.from === undefined || q.to === undefined || Date.parse(q.from) <= Date.parse(q.to),
     { message: 'from은 to보다 늦을 수 없다', path: ['from'] },
@@ -829,6 +835,51 @@ export const DeleteEventContract = oc
     .route({ method: 'DELETE', path: '/orgs/{orgId}/events/{eventId}', successStatus: 204, inputStructure: 'detailed' })
     .input(z.object({ params: OrgEventParams }))
 
+/**
+ * 일정 일괄 교체하기
+ * PUT /api/orgs/{ORG_ID}/events
+ *
+ * 쿼리 필터(GET /api/orgs/{ORG_ID}/events와 같은 필터)에 걸린 일정 전체를 본문의 일정들로 갈아끼운다.
+ * 즉 "GET으로 조회되는 집합"이 "PUT으로 교체되는 집합"이다. 필터는 모두 선택이고, 요청자가 고른 대로 적용된다.
+ * 예) 내 가능 시간(참여자가 나뿐인 미확정 일정)을 한 주 단위로 통째로 바꾸기:
+ *     PUT …/events?from=<주 시작>&to=<주 끝>&createdBy=<나>&status=tentative&participants[0]=<나>
+ *     본문 { events: [{ start, end }, …] }. events가 빈 배열이면 그 집합이 전부 삭제된다.
+ *
+ * - 필터에 걸린 일정은 범위에 걸친 것까지 통째로 교체 대상이다.
+ * - 본문의 일정은 일정 생성(POST)과 같은 규칙으로 만들어진다. 작성자는 세션의 유저이고,
+ *   status는 생략하면 tentative, participants는 생략하면 작성자 본인이다.
+ * - 본문의 일정은 같은 필터에 걸려야 한다. (그래야 PUT 뒤에 같은 필터로 GET한 결과가 본문과 같다)
+ * - 본문과 시간, 상태, 참여자가 같은 기존 일정은 그대로 둔다. 본문에서 title을 생략하면 제목은 비교하지 않는다.
+ *   그 밖의 기존 일정은 삭제되고 새 일정이 만들어지므로, 바뀐 일정의 식별자는 새로 생긴다.
+ * - 교체 전체가 한 번에 처리된다. 하나라도 실패하면 아무것도 바뀌지 않는다.
+ *
+ * @method PUT
+ * @auth 필요 (조직 멤버만. 필터에 걸린 일정은 작성자이거나 삭제 권한이 있는 일정이어야 한다)
+ * @param ORG_ID 조직 식별자
+ * @query status, from, to, participantId, createdBy, participants  GET과 같다
+ * @body events 교체할 일정들 (생성 요청과 같은 형식, 최대 1000개)
+ * @returns 200 OK - 교체가 끝난 뒤 같은 필터로 조회되는 일정 목록
+ * @throws 400 요청 형식 오류, 본문의 일정이 필터에 걸리지 않음, participants에 조직 멤버가 아닌 유저 포함
+ * @throws 401 세션 없음 또는 만료
+ * @throws 403 조직 멤버가 아니거나, 필터에 걸린 일정 중 삭제할 수 없는 것이 있음 (이때 아무것도 바뀌지 않는다)
+ * @throws 404 존재하지 않는 조직
+ */
+export const ReplaceEventsQuery = ListEventsQuery
+export type ReplaceEventsQuery = z.infer<typeof ReplaceEventsQuery>
+
+export const ReplaceEventsRequest = z.object({
+    events: z.array(CreateEventRequest).max(1000),
+})
+export type ReplaceEventsRequest = z.infer<typeof ReplaceEventsRequest>
+
+export const ReplaceEventsResponse = ListEventsResponse
+export type ReplaceEventsResponse = z.infer<typeof ReplaceEventsResponse>
+
+export const ReplaceEventsContract = oc
+    .route({ method: 'PUT', path: '/orgs/{orgId}/events', inputStructure: 'detailed' })
+    .input(z.object({ params: OrgParams, query: ReplaceEventsQuery, body: ReplaceEventsRequest }))
+    .output(ReplaceEventsResponse)
+
 // ---------------------------------------------------------------
 // 전체 계약 (서버의 implement(contract), 클라이언트의 OpenAPILink에 넘기는 값)
 // 경로의 /api 접두사는 서버 핸들러의 prefix와 클라이언트 link의 url에서 붙인다.
@@ -858,4 +909,5 @@ export const contract = {
     updateEventStatus: UpdateEventStatusContract,
     updateEvent: UpdateEventContract,
     deleteEvent: DeleteEventContract,
+    replaceEvents: ReplaceEventsContract,
 }

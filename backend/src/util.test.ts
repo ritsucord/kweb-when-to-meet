@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { getFields } from './registry.js'
+import type { UserId } from './models.js'
 import * as U from './util.js'
 import { count, expectCode, newContext, T } from './testing.js'
 
@@ -340,4 +341,116 @@ test('일정 수정·삭제: 작성자 또는 권한(기본은 관리자)이 있
     assert.equal(U.updateEvent(ctx, org.id, bob.id, third.id, { title: 'by bob' }).title, 'by bob')
     U.deleteEvent(ctx, org.id, bob.id, third.id)
     assert.equal(U.listEvents(ctx, org.id, alice.id).length, 0)
+})
+
+// 한 주(월~월) 범위에서 내 가능 시간(내가 만든, 참여자가 나뿐인 tentative 일정)을 고르는 필터
+const week = { from: T('2026-11-09T00:00:00Z'), to: T('2026-11-16T00:00:00Z') }
+const mine = (userId: UserId) => ({ ...week, createdBy: userId, status: 'tentative' as const, participants: [userId] })
+const slot = (day: number, from: number, to: number) => ({
+    start: T(`2026-11-${String(day).padStart(2, '0')}T${String(from).padStart(2, '0')}:00:00Z`),
+    end: T(`2026-11-${String(day).padStart(2, '0')}T${String(to).padStart(2, '0')}:00:00Z`),
+})
+
+test('일괄 교체: 가능 시간을 통째로 바꾸고, 같은 구간은 그대로 두고, 달라진 것만 새로 만든다', () => {
+    const { ctx, bob, org } = world()
+    const put = (items: Parameters<typeof U.replaceEvents>[4]) => U.replaceEvents(ctx, org.id, bob.id, mine(bob.id), items)
+
+    const first = put([slot(10, 9, 11), slot(11, 9, 11), slot(12, 9, 11)])
+    assert.equal(first.length, 3)
+    assert.ok(first.every(e => e.status === 'tentative' && e.createdBy === bob.id && [...e.participants].join() === bob.id && e.title === ''))
+
+    const again = put([slot(10, 9, 11), slot(11, 9, 11), slot(12, 9, 11)])
+    assert.deepEqual(again.map(e => e.id), first.map(e => e.id), '같은 본문을 다시 보내도 결과가 같다')
+
+    const changed = put([slot(10, 9, 11), slot(11, 13, 15)])
+    assert.equal(changed.length, 2)
+    assert.equal(changed[0]!.id, first[0]!.id, '그대로인 구간은 식별자도 유지')
+    assert.ok(!first.some(e => e.id === changed[1]!.id), '바뀐 구간은 새 일정')
+    assert.deepEqual(U.listEvents(ctx, org.id, bob.id, mine(bob.id)).map(e => e.id), changed.map(e => e.id), '교체 뒤 같은 필터로 조회한 결과와 같다')
+
+    assert.deepEqual(put([]), [], '빈 본문은 그 집합을 전부 해제한다')
+    assert.equal(U.listEvents(ctx, org.id, bob.id).length, 0)
+})
+
+test('일괄 교체: 필터 밖의 일정은 건드리지 않고, 걸친 일정은 통째로 교체 대상이다', () => {
+    const { ctx, alice, bob, org } = world()
+    const confirmed = U.createEvent(ctx, org.id, bob.id, { ...event('meeting', 10), status: 'confirmed' })
+    const proposal = U.createEvent(ctx, org.id, bob.id, { ...event('with alice', 11), participants: [bob.id, alice.id] })
+    const alices = U.createEvent(ctx, org.id, alice.id, event('alices', 12))
+    const nextWeek = U.createEvent(ctx, org.id, bob.id, event('next week', 20))
+    const straddling = U.createEvent(ctx, org.id, bob.id, { title: 'long', start: T('2026-11-08T23:00:00Z'), end: T('2026-11-09T01:00:00Z') })
+
+    const result = U.replaceEvents(ctx, org.id, bob.id, mine(bob.id), [slot(13, 9, 10)])
+    assert.equal(result.length, 1)
+    const ids = new Set(U.listEvents(ctx, org.id, bob.id).map(e => e.id))
+    for (const kept of [confirmed, proposal, alices, nextWeek]) assert.ok(ids.has(kept.id), `${kept.title}은 그대로`)
+    assert.ok(!ids.has(straddling.id), '범위에 걸친 일정은 통째로 삭제된다')
+
+    // 걸친 일정을 그대로 다시 보내면 범위 밖 부분까지 보존된다.
+    const keep = U.createEvent(ctx, org.id, bob.id, { title: 'long2', start: T('2026-11-08T23:00:00Z'), end: T('2026-11-09T01:00:00Z') })
+    const again = U.replaceEvents(ctx, org.id, bob.id, mine(bob.id), [slot(13, 9, 10), { start: keep.start, end: keep.end }])
+    assert.ok(again.some(e => e.id === keep.id))
+})
+
+test('일괄 교체: 제목은 생략하면 비교하지 않고, 주면 비교한다', () => {
+    const { ctx, bob, org } = world()
+    const titled = U.createEvent(ctx, org.id, bob.id, { ...event('study', 10) })
+    const filter = mine(bob.id)
+    const kept = U.replaceEvents(ctx, org.id, bob.id, filter, [{ start: titled.start, end: titled.end }])
+    assert.deepEqual([kept[0]!.id, kept[0]!.title], [titled.id, 'study'], '제목을 생략하면 같은 구간의 기존 일정(제목 포함)이 유지된다')
+    const renamed = U.replaceEvents(ctx, org.id, bob.id, filter, [{ start: titled.start, end: titled.end, title: 'other' }])
+    assert.deepEqual([renamed[0]!.id === titled.id, renamed[0]!.title], [false, 'other'])
+})
+
+test('일괄 교체: 본문 검증은 400이고 아무것도 바뀌지 않는다', () => {
+    const { ctx, bob, org } = world()
+    const carol = U.createUser(ctx, { name: 'c', email: 'carol@x.com', password: 'pw-carol' })
+    const existing = U.replaceEvents(ctx, org.id, bob.id, mine(bob.id), [slot(10, 9, 11)])
+    const ids = () => U.listEvents(ctx, org.id, bob.id).map(e => e.id)
+    const before = ids()
+    const put = (items: Parameters<typeof U.replaceEvents>[4]) => () => U.replaceEvents(ctx, org.id, bob.id, mine(bob.id), items)
+
+    expectCode(put([slot(13, 9, 10), { ...slot(13, 11, 10) }]), 'invalid')
+    expectCode(put([slot(13, 9, 10), { ...slot(13, 11, 12), status: 'confirmed' }]), 'invalid')
+    expectCode(put([slot(13, 9, 10), { ...slot(25, 9, 10) }]), 'invalid')
+    expectCode(put([slot(13, 9, 10), { ...slot(13, 11, 12), participants: [bob.id, carol.id] }]), 'invalid')
+    expectCode(put([slot(13, 9, 10), { ...slot(13, 11, 12), participants: [carol.id] }]), 'invalid')
+    assert.deepEqual(ids(), before)
+    assert.equal(existing.length, 1)
+})
+
+test('일괄 교체: 삭제 권한 확인은 전부 아니면 전무이고, 관리자는 남의 것도 교체한다', () => {
+    const { ctx, alice, bob, org } = world()
+    const carol = U.createUser(ctx, { name: 'c', email: 'carol@x.com', password: 'pw-carol' })
+    const bobs = U.createEvent(ctx, org.id, bob.id, event('bobs', 10))
+    const alices = U.createEvent(ctx, org.id, alice.id, event('alices', 11))
+    const all = { ...week, status: 'tentative' as const }   // 작성자 필터 없음: 모든 사람의 tentative 일정이 대상
+
+    expectCode(() => U.replaceEvents(ctx, org.id, bob.id, all, [slot(13, 9, 10)]), 'forbidden')
+    expectCode(() => U.replaceEvents(ctx, org.id, carol.id, mine(carol.id), []), 'forbidden')
+    assert.deepEqual(U.listEvents(ctx, org.id, alice.id).map(e => e.id).sort(), [alices.id, bobs.id].sort(), '거절되면 아무것도 바뀌지 않는다')
+
+    const result = U.replaceEvents(ctx, org.id, alice.id, all, [slot(13, 9, 10)])
+    assert.equal(result.length, 1)
+    assert.equal(U.listEvents(ctx, org.id, alice.id).length, 1, '관리자는 범위 안의 모든 사람의 해당 일정을 교체할 수 있다')
+
+    // 권한이 있는 멤버는 남의 일정도 교체할 수 있다.
+    const another = U.createEvent(ctx, org.id, alice.id, event('another', 12))
+    U.setOrgPermissions(ctx, org.id, alice.id, bob.id, new Set(['event.delete']))
+    U.replaceEvents(ctx, org.id, bob.id, { ...week, createdBy: alice.id }, [])
+    assert.ok(!U.listEvents(ctx, org.id, bob.id).some(e => e.id === another.id))
+})
+
+test('일정 조회: participants 필터는 참여자 집합이 정확히 같은 일정만 고른다', () => {
+    const { ctx, alice, bob, org } = world()
+    const solo = U.createEvent(ctx, org.id, bob.id, event('solo', 10))
+    const both = U.createEvent(ctx, org.id, bob.id, { ...event('both', 11), participants: [alice.id, bob.id] })
+    const alicesOnly = U.createEvent(ctx, org.id, bob.id, { ...event('alice only', 12), participants: [alice.id] })
+    const ids = (participants: UserId[]) => U.listEvents(ctx, org.id, bob.id, { participants }).map(e => e.id)
+
+    assert.deepEqual(ids([bob.id]), [solo.id])
+    assert.deepEqual(ids([alice.id, bob.id]), [both.id])
+    assert.deepEqual(ids([bob.id, alice.id, bob.id]), [both.id], '순서와 중복은 무시한다')
+    assert.deepEqual(ids([alice.id]), [alicesOnly.id], '작성자가 참여자가 아닌 일정은 본인 목록에서 제외된다')
+    assert.deepEqual(U.listEvents(ctx, org.id, bob.id, { createdBy: bob.id, participants: [bob.id] }).map(e => e.id), [solo.id])
 })

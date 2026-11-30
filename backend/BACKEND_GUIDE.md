@@ -54,6 +54,7 @@ models.ts     도메인 타입 (zod를 쓰지 않는다)
 
 - 모든 변경 연산은 **한 트랜잭션**이고, 정책 위반은 `DomainError`를 던져 전부 되돌린다. 던지는 곳은 `fail(code, message)` 하나로 통일했다.
 - 함수는 **객체가 아니라 id를 받아** 필요할 때마다 다시 읽는다. 연산 중간에 다른 레지스트리 호출로 객체가 오래된 것이 되기 쉽기 때문이다. 바꿀 때는 `modify(registry, id, 변경)`을 쓴다.
+- **조회와 교체는 같은 필터를 쓴다.** `listEvents`와 `replaceEvents`가 `matchesFilter` 하나를 공유하므로, "조회되는 집합이 곧 교체되는 집합"이 구조로 보장된다. 필터를 추가할 때는 `EventFilter`와 `matchesFilter`, `ListEventsQuery`(`shared`)를 함께 고치면 두 엔드포인트에 같이 반영된다.
 - 성공한 일을 남겨야 하는 실패(예: 취소된 초대를 수락하려 할 때 유저 쪽 사본 정리)는 트랜잭션 안에서 결과를 돌려주고 **트랜잭션이 끝난 뒤에 던진다.** 안에서 던지면 정리까지 되돌아간다. (`acceptInvite` 참고)
 - `DomainError.code` → HTTP: `unauthenticated` 401, `not_found` 404, `forbidden` 403, `conflict` 409, `invalid` 400. (`app.ts`의 `errorCodes`)
 

@@ -363,3 +363,60 @@ test('일정 수정과 삭제: 오류 코드와 동작', async () => {
         assert.equal((await alice.client.del(`/orgs/${orgId}/events/${bobs.body.id}`)).status, 204)
     })
 })
+
+test('일정 일괄 교체: 가능 시간 저장 흐름과 오류 코드', async () => {
+    await withServer(async newClient => {
+        const alice = await signUp(newClient, 'alice')
+        const bob = await signUp(newClient, 'bob')
+        const carol = await signUp(newClient, 'carol')
+        const orgId = (await alice.client.post('/orgs', { name: 'Org' })).body.id as string
+        const invite = await alice.client.post(`/orgs/${orgId}/invites`, { email: bob.email })
+        await bob.client.post(`/my/invites/${invite.body.id}/accept`)
+
+        // 내 가능 시간: 내가 만든, 참여자가 나뿐인 tentative 일정. 배열은 값이 하나여도 participants[0]=…로 보낸다.
+        const week = 'from=2026-11-09T00:00:00Z&to=2026-11-16T00:00:00Z'
+        const mineQuery = (who: Json) => `?${week}&createdBy=${who.user.id}&status=tentative&participants[0]=${who.user.id}`
+        const path = `/orgs/${orgId}/events`
+        const slots = (...ranges: [string, string][]) => ({ events: ranges.map(([start, end]) => ({ start, end })) })
+
+        const saved = await bob.client.call('PUT', path + mineQuery(bob), slots(
+            ['2026-11-10T09:00:00Z', '2026-11-10T11:00:00Z'], ['2026-11-11T09:00:00Z', '2026-11-11T11:00:00Z'],
+        ))
+        assert.equal(saved.status, 200)
+        assert.equal(saved.body.events.length, 2)
+        assert.ok(saved.body.events.every((e: Json) => e.status === 'tentative' && e.title === null && e.participants.length === 1))
+
+        // 같은 필터로 조회하면 방금 저장한 것과 같다. 다른 멤버의 가능 시간은 서로 보인다.
+        assert.deepEqual((await bob.client.get(path + mineQuery(bob))).body.events, saved.body.events)
+        await alice.client.call('PUT', path + mineQuery(alice), slots(['2026-11-10T10:00:00Z', '2026-11-10T12:00:00Z']))
+        const everyone = await bob.client.get(`${path}?${week}&status=tentative`)
+        assert.deepEqual(everyone.body.events.map((e: Json) => e.createdBy).sort(), [alice.user.id, bob.user.id, bob.user.id].sort())
+
+        // 한 주를 비우면 내 것만 사라진다.
+        assert.deepEqual((await bob.client.call('PUT', path + mineQuery(bob), { events: [] })).body, { events: [] })
+        assert.equal((await alice.client.get(`${path}?${week}`)).body.events.length, 1)
+
+        // 오류
+        isError(await newClient().call('PUT', path + mineQuery(bob), { events: [] }), 401)
+        isError(await carol.client.call('PUT', path + mineQuery(carol), { events: [] }), 403)
+        isError(await bob.client.call('PUT', `/orgs/o:00000000-0000-4000-8000-000000000000/events${mineQuery(bob)}`, { events: [] }), 404)
+        isError(await bob.client.call('PUT', path + mineQuery(bob), {}), 400)
+        isError(await bob.client.call('PUT', path + mineQuery(bob), { events: [{ start: '2026-11-10T11:00:00Z', end: '2026-11-10T09:00:00Z' }] }), 400)
+        isError(await bob.client.call('PUT', path + mineQuery(bob), { events: [{ start: '2026-11-10T09:00:00Z', end: '2026-11-10T11:00:00Z', status: 'confirmed' }] }), 400)
+        isError(await bob.client.call('PUT', path + mineQuery(bob), { events: [{ start: '2026-11-25T09:00:00Z', end: '2026-11-25T11:00:00Z' }] }), 400)
+        isError(await bob.client.call('PUT', path + mineQuery(bob), { events: [{ start: '2026-11-10T09:00:00Z', end: '2026-11-10T11:00:00Z', participants: [carol.user.id] }] }), 400)
+        const tooMany = Array.from({ length: 1001 }, () => ({ start: '2026-11-10T09:00:00Z', end: '2026-11-10T11:00:00Z' }))
+        isError(await bob.client.call('PUT', path + mineQuery(bob), { events: tooMany }), 400)
+
+        // 배열은 값이 하나여도 배열 형태로 보내야 한다.
+        isError(await bob.client.call('PUT', `${path}?${week}&participants=${bob.user.id}`, { events: [] }), 400)
+        isError(await bob.client.get(`${path}?participants=${bob.user.id}`), 400)
+
+        // 남의 일정이 걸리면 403이고 아무것도 바뀌지 않는다. 관리자는 가능하다.
+        await bob.client.call('PUT', path + mineQuery(bob), slots(['2026-11-13T09:00:00Z', '2026-11-13T10:00:00Z']))
+        await alice.client.call('PUT', path + mineQuery(alice), slots(['2026-11-12T09:00:00Z', '2026-11-12T10:00:00Z']))
+        isError(await bob.client.call('PUT', `${path}?${week}&status=tentative`, { events: [] }), 403)
+        assert.equal((await alice.client.get(`${path}?${week}`)).body.events.length, 2)
+        assert.deepEqual((await alice.client.call('PUT', `${path}?${week}&status=tentative`, { events: [] })).body, { events: [] })
+    })
+})

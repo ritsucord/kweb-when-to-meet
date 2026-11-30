@@ -785,16 +785,25 @@ export interface EventFilter {
     to?: DateTime
     participantId?: UserId
     createdBy?: UserId
+    // 참여자 집합이 이 목록과 정확히 같은 일정 (순서와 중복은 무시)
+    participants?: readonly UserId[]
+}
+
+const sameMembers = (a: ReadonlySet<UserId>, b: ReadonlySet<UserId>) => a.size === b.size && [...a].every(id => b.has(id))
+
+// 조회(listEvents)와 교체(replaceEvents)가 같은 규칙으로 대상을 고르도록 한곳에 둔다.
+function matchesFilter(e: OrgEvent, filter: EventFilter): boolean {
+    return (filter.status === undefined || e.status === filter.status)
+        && (filter.from === undefined || before(filter.from, e.end))
+        && (filter.to === undefined || before(e.start, filter.to))
+        && (filter.participantId === undefined || e.participants.has(filter.participantId))
+        && (filter.createdBy === undefined || e.createdBy === filter.createdBy)
+        && (filter.participants === undefined || sameMembers(e.participants, new Set(filter.participants)))
 }
 
 export function filterEvents(events: ReadonlyMap<string, OrgEvent>, filter: EventFilter = {}): EventEntry[] {
     return [...events]
-        .filter(([, e]) =>
-            (filter.status === undefined || e.status === filter.status)
-            && (filter.from === undefined || before(filter.from, e.end))
-            && (filter.to === undefined || before(e.start, filter.to))
-            && (filter.participantId === undefined || e.participants.has(filter.participantId))
-            && (filter.createdBy === undefined || e.createdBy === filter.createdBy))
+        .filter(([, e]) => matchesFilter(e, filter))
         .map(([id, e]) => ({ id, ...e }))
 }
 
@@ -805,6 +814,68 @@ export function listEvents(ctx: Context, orgId: OrganizationId, actorId: UserId,
 export function getEvent(ctx: Context, orgId: OrganizationId, actorId: UserId, eventId: string): EventEntry {
     const event = readOrganization(ctx, orgId, actorId, ['events']).events.get(eventId)
     return event === undefined ? fail('not_found', 'event not found') : { id: eventId, ...event }
+}
+
+export interface ReplacementEvent {
+    // 생략하면 제목을 비교하지 않고(같은 일정이면 기존 제목 유지), 새로 만들 때는 제목 없음이다.
+    title?: string
+    start: DateTime
+    end: DateTime
+    status?: EventStatus
+    participants?: readonly UserId[]
+}
+
+// 필터에 걸린 일정 전체를 items로 갈아끼운다. 조회(listEvents)와 같은 필터이므로 "조회되는 집합"이 "교체되는 집합"이다.
+// - items는 생성(createEvent)과 같은 규칙으로 만들어지고(작성자는 요청자, 상태 기본값은 tentative, 참여자 기본값은 본인),
+//   모두 같은 필터에 걸려야 한다. 그래야 교체 뒤 같은 필터로 조회한 결과가 items와 같다.
+// - items와 시간, 상태, 참여자(제목을 주었으면 제목도)가 같은 기존 일정은 그대로 두고, 나머지 기존 일정은 지운다.
+//   지울 일정은 작성자이거나 event.delete 권한이 있어야 하고, 하나라도 못 지우면 아무것도 바꾸지 않는다.
+// - 필터에 아무것도 주지 않으면 요청자가 지울 수 있는 일정 전부가 대상이다. (요청한 그대로 동작한다)
+export function replaceEvents(
+    ctx: Context, orgId: OrganizationId, actorId: UserId, filter: EventFilter, items: readonly ReplacementEvent[],
+): EventEntry[] {
+    return tx(ctx, () => {
+        const { org, actor } = asMember(ctx, orgId, actorId)
+        if (items.length > 0 && !hasOrgPermission(actor, org, 'event.create')) fail('forbidden', 'requires event.create')
+
+        const wanted = items.map(item => {
+            if (!before(item.start, item.end)) fail('invalid', 'start must be before end')
+            const participants = new Set(item.participants ?? [actorId])
+            for (const id of participants) if (!isMember(org, id)) fail('invalid', `participant ${id} is not a member`)
+            const event: OrgEvent = {
+                title: item.title ?? '', start: item.start, end: item.end,
+                status: item.status ?? 'tentative', createdBy: actorId, participants,
+            }
+            if (!matchesFilter(event, filter)) fail('invalid', 'event does not match the filter')
+            return { event, compareTitle: item.title !== undefined }
+        })
+
+        // 본문과 같은 기존 일정은 짝을 지어 남기고, 짝이 없는 기존 일정은 지울 대상이다.
+        const matched = filterEvents(org.events, filter)
+        const unpaired = new Set(matched.map(e => e.id))
+        const toCreate: OrgEvent[] = []
+        for (const { event, compareTitle } of wanted) {
+            const same = matched.find(e => unpaired.has(e.id)
+                && e.createdBy === event.createdBy && e.status === event.status
+                && e.start.equals(event.start) && e.end.equals(event.end)
+                && sameMembers(e.participants, event.participants)
+                && (!compareTitle || e.title === event.title))
+            if (same === undefined) toCreate.push(event)
+            else unpaired.delete(same.id)
+        }
+        for (const id of unpaired) {
+            if (org.events.get(id)!.createdBy !== actorId && !hasOrgPermission(actor, org, 'event.delete')) {
+                fail('forbidden', 'cannot replace events created by others without event.delete')
+            }
+        }
+        if (unpaired.size === 0 && toCreate.length === 0) return matched
+
+        const events = new Map(org.events)
+        for (const id of unpaired) events.delete(id)
+        for (const event of toCreate) events.set(randomUUID(), event)
+        modify(ctx.organizations, orgId, () => ({ events }), 'organization')
+        return filterEvents(events, filter)
+    })
 }
 
 // ---------------------------------------------------------------

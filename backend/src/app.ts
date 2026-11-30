@@ -76,6 +76,26 @@ const authed = open.use(({ context, next }) => {
     return next({ context: { auth: found } })
 })
 
+// 일정 목록 조회와 일괄 교체가 같은 쿼리 필터를 쓴다.
+function eventFilter(query: {
+    status?: U.EventFilter['status'] | undefined
+    from?: string | undefined
+    to?: string | undefined
+    participantId?: string | undefined
+    createdBy?: string | undefined
+    participants?: string[] | undefined
+}): U.EventFilter {
+    const { status, from, to, participantId, createdBy, participants } = query
+    return {
+        ...status !== undefined && { status },
+        ...from !== undefined && { from: fromIso(from) },
+        ...to !== undefined && { to: fromIso(to) },
+        ...participantId !== undefined && { participantId: parseId('u', participantId, 'invalid') },
+        ...createdBy !== undefined && { createdBy: parseId('u', createdBy, 'invalid') },
+        ...participants !== undefined && { participants: participants.map(id => parseId('u', id, 'invalid')) },
+    }
+}
+
 // ---------------------------------------------------------------
 // 라우터
 // ---------------------------------------------------------------
@@ -180,14 +200,24 @@ const router = os.router({
 
     // 일정
     listEvents: authed.listEvents.handler(({ input, context }) => {
-        const { status, from, to, participantId, createdBy } = input.query
-        const events = U.listEvents(context.domain, parseId('o', input.params.orgId, 'not_found'), context.auth.user.id, {
-            ...status !== undefined && { status },
-            ...from !== undefined && { from: fromIso(from) },
-            ...to !== undefined && { to: fromIso(to) },
-            ...participantId !== undefined && { participantId: parseId('u', participantId, 'invalid') },
-            ...createdBy !== undefined && { createdBy: parseId('u', createdBy, 'invalid') },
-        })
+        const events = U.listEvents(context.domain, parseId('o', input.params.orgId, 'not_found'), context.auth.user.id, eventFilter(input.query))
+        return { events: events.map(eventDto) }
+    }),
+
+    replaceEvents: authed.replaceEvents.handler(({ input, context }) => {
+        const events = U.replaceEvents(
+            context.domain,
+            parseId('o', input.params.orgId, 'not_found'),
+            context.auth.user.id,
+            eventFilter(input.query),
+            input.body.events.map(({ title, start, end, status, participants }) => ({
+                ...title !== undefined && { title },
+                start: fromIso(start),
+                end: fromIso(end),
+                ...status !== undefined && { status },
+                ...participants !== undefined && { participants: participants.map(id => parseId('u', id, 'invalid')) },
+            })),
+        )
         return { events: events.map(eventDto) }
     }),
 
