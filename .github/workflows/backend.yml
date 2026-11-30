@@ -1,0 +1,35 @@
+name: Backend CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Backend Checks
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci -w shared -w backend
+
+      - name: Build shared
+        run: npm run build:shared
+
+      - name: TypeScript check
+        run: npm run typecheck -w backend
+
+      - name: Run backend tests
+        run: npm test -w backend
