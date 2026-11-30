@@ -128,6 +128,8 @@ const orgGrants: Record<OrgPermission, Grant<Organization> | null> = {
     'event.read': { fields: ['events'], actions: ['read'] },
     'event.create': { fields: ['events'], actions: ['create_field'] },
     'event.update_status': { fields: ['events'], actions: ['write'] },
+    'event.update': { fields: ['events'], actions: ['write'] },
+    'event.delete': { fields: ['events'], actions: ['delete_field'] },
 }
 
 // 비밀번호 같은 보이지 않는 필드는 VisibleKeys에서 빠지므로 여기에 적을 수 없다.
@@ -725,6 +727,54 @@ export function updateEventStatus(
         const updated: OrgEvent = { ...event, status }
         modify(ctx.organizations, orgId, o => ({ events: new Map([...o.events, [eventId, updated]]) }), 'organization')
         return { id: eventId, ...updated }
+    })
+}
+
+export interface EventChanges {
+    // 빈 문자열은 제목을 지운다.
+    title?: string
+    start?: DateTime
+    end?: DateTime
+    // 주어지면 참여자 전체를 이 목록으로 바꾼다.
+    participants?: readonly UserId[]
+}
+
+// 일정의 작성자가 고친다. 다른 사람의 일정은 event.update 권한이 있어야 한다. (기본으로는 관리자)
+// 상태는 updateEventStatus로 바꾼다. 바뀌는 것은 보낸 필드뿐이고, 합친 결과로 시간 순서와 참여자를 다시 확인한다.
+export function updateEvent(
+    ctx: Context, orgId: OrganizationId, actorId: UserId, eventId: string, changes: EventChanges,
+): EventEntry {
+    return tx(ctx, () => {
+        const { org, actor } = asMember(ctx, orgId, actorId)
+        const event = org.events.get(eventId) ?? fail('not_found', 'event not found')
+        if (event.createdBy !== actorId && !hasOrgPermission(actor, org, 'event.update')) {
+            fail('forbidden', 'only the creator can edit the event')
+        }
+        const start = changes.start ?? event.start
+        const end = changes.end ?? event.end
+        if (!before(start, end)) fail('invalid', 'start must be before end')
+        const participants = changes.participants === undefined ? event.participants : new Set(changes.participants)
+        for (const id of participants) if (!isMember(org, id)) fail('invalid', `participant ${id} is not a member`)
+
+        const updated: OrgEvent = { ...event, title: changes.title ?? event.title, start, end, participants }
+        modify(ctx.organizations, orgId, o => ({ events: new Map([...o.events, [eventId, updated]]) }), 'organization')
+        return { id: eventId, ...updated }
+    })
+}
+
+// 일정의 작성자가 지운다. 다른 사람의 일정은 event.delete 권한이 있어야 한다. (기본으로는 관리자)
+export function deleteEvent(ctx: Context, orgId: OrganizationId, actorId: UserId, eventId: string): void {
+    tx(ctx, () => {
+        const { org, actor } = asMember(ctx, orgId, actorId)
+        const event = org.events.get(eventId) ?? fail('not_found', 'event not found')
+        if (event.createdBy !== actorId && !hasOrgPermission(actor, org, 'event.delete')) {
+            fail('forbidden', 'only the creator can delete the event')
+        }
+        modify(ctx.organizations, orgId, o => {
+            const events = new Map(o.events)
+            events.delete(eventId)
+            return { events }
+        }, 'organization')
     })
 }
 

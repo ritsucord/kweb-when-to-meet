@@ -75,6 +75,8 @@ export const OrganizationPermissions = [
     'event.read',
     'event.create',
     'event.update_status',
+    'event.update',
+    'event.delete',
 ] as const
 export type OrganizationPermissions = typeof OrganizationPermissions
 

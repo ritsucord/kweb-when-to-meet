@@ -207,6 +207,26 @@ const router = os.router({
         }))
     }),
 
+    updateEvent: authed.updateEvent.handler(({ input, context }) => {
+        const { title, start, end, participants } = input.body
+        return eventDto(U.updateEvent(
+            context.domain,
+            parseId('o', input.params.orgId, 'not_found'),
+            context.auth.user.id,
+            input.params.eventId,
+            {
+                ...title !== undefined && { title: title ?? '' },
+                ...start !== undefined && { start: fromIso(start) },
+                ...end !== undefined && { end: fromIso(end) },
+                ...participants !== undefined && { participants: participants.map(id => parseId('u', id, 'invalid')) },
+            },
+        ))
+    }),
+
+    deleteEvent: authed.deleteEvent.handler(({ input, context }) => {
+        U.deleteEvent(context.domain, parseId('o', input.params.orgId, 'not_found'), context.auth.user.id, input.params.eventId)
+    }),
+
     updateEventStatus: authed.updateEventStatus.handler(({ input, context }) =>
         eventDto(U.updateEventStatus(
             context.domain,

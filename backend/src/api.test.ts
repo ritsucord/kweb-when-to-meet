@@ -311,3 +311,55 @@ test('일정: 생성, 조회, 필터, 상태 변경과 오류 코드', async () 
         assert.equal((await alice.client.patch(`/orgs/${orgId}/events/${lunch.body.id}/status`, { status: 'tentative' })).status, 200, '관리자는 다른 사람의 일정도 바꾼다')
     })
 })
+
+test('일정 수정과 삭제: 오류 코드와 동작', async () => {
+    await withServer(async newClient => {
+        const alice = await signUp(newClient, 'alice')
+        const bob = await signUp(newClient, 'bob')
+        const carol = await signUp(newClient, 'carol')
+        const orgId = (await alice.client.post('/orgs', { name: 'Org' })).body.id as string
+        const invite = await alice.client.post(`/orgs/${orgId}/invites`, { email: bob.email })
+        await bob.client.post(`/my/invites/${invite.body.id}/accept`)
+
+        const created = await bob.client.post(`/orgs/${orgId}/events`, {
+            title: 'lunch', start: '2026-11-10T03:00:00Z', end: '2026-11-10T04:00:00Z', status: 'confirmed',
+        })
+        const path = `/orgs/${orgId}/events/${created.body.id}`
+
+        const renamed = await bob.client.patch(path, { title: 'brunch' })
+        assert.equal(renamed.status, 200)
+        assert.deepEqual([renamed.body.title, renamed.body.start, renamed.body.status], ['brunch', '2026-11-10T03:00:00.000Z', 'confirmed'])
+        assert.equal((await bob.client.patch(path, { title: null })).body.title, null, 'null은 제목을 지운다')
+        const moved = await bob.client.patch(path, { end: '2026-11-10T05:00:00Z', participants: [bob.user.id, alice.user.id] })
+        assert.deepEqual([moved.body.end, moved.body.participants.length], ['2026-11-10T05:00:00.000Z', 2])
+        assert.equal((await bob.client.get(path)).body.end, '2026-11-10T05:00:00.000Z')
+
+        isError(await bob.client.patch(path, {}), 400)
+        isError(await bob.client.patch(path, { start: '2026-11-10T06:00:00Z', end: '2026-11-10T05:00:00Z' }), 400)
+        isError(await bob.client.patch(path, { end: '2026-11-10T02:00:00Z' }), 400, )
+        isError(await bob.client.patch(path, { participants: [carol.user.id] }), 400)
+        isError(await bob.client.patch(path, { participants: [] }), 400)
+        isError(await newClient().patch(path, { title: 'x' }), 401)
+        isError(await carol.client.patch(path, { title: 'x' }), 403)
+        isError(await bob.client.patch(`/orgs/${orgId}/events/nope`, { title: 'x' }), 404)
+        isError(await bob.client.patch('/orgs/o:00000000-0000-4000-8000-000000000000/events/x', { title: 'x' }), 404)
+
+        // 삭제
+        isError(await newClient().del(path), 401)
+        isError(await carol.client.del(path), 403)
+        const others = await alice.client.post(`/orgs/${orgId}/events`, { start: '2026-11-11T01:00:00Z', end: '2026-11-11T02:00:00Z' })
+        isError(await bob.client.del(`/orgs/${orgId}/events/${others.body.id}`), 403)
+        isError(await bob.client.patch(`/orgs/${orgId}/events/${others.body.id}`, { title: 'x' }), 403)
+
+        assert.equal((await bob.client.del(path)).status, 204)
+        isError(await bob.client.get(path), 404)
+        isError(await bob.client.del(path), 404)
+        assert.equal((await alice.client.del(`/orgs/${orgId}/events/${others.body.id}`)).status, 204, '작성자')
+        assert.deepEqual((await alice.client.get(`/orgs/${orgId}/events`)).body, { events: [] })
+
+        // 관리자는 다른 사람의 일정도 고치고 지운다.
+        const bobs = await bob.client.post(`/orgs/${orgId}/events`, { start: '2026-11-12T01:00:00Z', end: '2026-11-12T02:00:00Z' })
+        assert.equal((await alice.client.patch(`/orgs/${orgId}/events/${bobs.body.id}`, { title: 'by admin' })).body.title, 'by admin')
+        assert.equal((await alice.client.del(`/orgs/${orgId}/events/${bobs.body.id}`)).status, 204)
+    })
+})

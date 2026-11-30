@@ -69,6 +69,12 @@ import { z } from 'zod';
     일정 확정/미확정 변경하기
     PATCH /api/orgs/{ORG_ID}/events/{EVENT_ID}/status
 
+    일정 수정하기
+    PATCH /api/orgs/{ORG_ID}/events/{EVENT_ID}
+
+    일정 삭제하기
+    DELETE /api/orgs/{ORG_ID}/events/{EVENT_ID}
+
     스키마, 동반 타입은 각각 z.object(또는 extend), z.infer<S>로 정의할 것.
  */
 
@@ -754,6 +760,75 @@ export const UpdateEventStatusContract = oc
     .input(z.object({ params: OrgEventParams, body: UpdateEventStatusRequest }))
     .output(UpdateEventStatusResponse)
 
+/**
+ * 일정 수정하기
+ * PATCH /api/orgs/{ORG_ID}/events/{EVENT_ID}
+ *
+ * 제목, 시간, 참여자를 고친다. 보낸 필드만 바뀌고 생략한 필드는 그대로다.
+ * 확정/미확정은 PATCH /api/orgs/{ORG_ID}/events/{EVENT_ID}/status로 바꾼다.
+ * 시작과 종료 중 하나만 보내면 기존 값과 합쳐서 start < end를 확인한다.
+ *
+ * @method PATCH
+ * @auth 필요 (일정 작성자 또는 조직 관리자)
+ * @param ORG_ID 조직 식별자
+ * @param EVENT_ID  일정 식별자
+ * @body title        선택. null이면 제목을 지운다
+ * @body start        선택. 시작 시각 (ISO 8601)
+ * @body end          선택. 종료 시각 (ISO 8601)
+ * @body participants 선택. 유저 식별자 배열로, 보내면 참여자 전체를 이 목록으로 바꾼다 (조직 멤버만 허용)
+ * @returns 200 OK - 수정된 일정
+ * @throws 400 요청 형식 오류, 수정할 필드가 없음, start가 end보다 늦음, participants에 조직 멤버가 아닌 유저 포함
+ * @throws 401 세션 없음 또는 만료
+ * @throws 403 조직 멤버가 아니거나 작성자도 관리자도 아님
+ * @throws 404 존재하지 않는 조직 또는 일정
+ */
+export const UpdateEventRequest = z.object({
+    title: z.string().max(200).nullable().optional(),
+    start: DateTime.optional(),
+    end: DateTime.optional(),
+    participants: z.array(Id).min(1).optional(),
+}).refine(
+    (e) => e.title !== undefined || e.start !== undefined || e.end !== undefined || e.participants !== undefined,
+    { message: '수정할 필드가 하나 이상 있어야 한다' },
+).refine(
+    (e) => e.start === undefined || e.end === undefined || Date.parse(e.start) < Date.parse(e.end),
+    { message: 'end는 start보다 늦어야 한다', path: ['end'] },
+)
+export type UpdateEventRequest = z.infer<typeof UpdateEventRequest>
+
+export const UpdateEventResponse = CalendarEvent
+export type UpdateEventResponse = z.infer<typeof UpdateEventResponse>
+
+export const UpdateEventContract = oc
+    .route({ method: 'PATCH', path: '/orgs/{orgId}/events/{eventId}', inputStructure: 'detailed' })
+    .input(z.object({ params: OrgEventParams, body: UpdateEventRequest }))
+    .output(UpdateEventResponse)
+
+/**
+ * 일정 삭제하기
+ * DELETE /api/orgs/{ORG_ID}/events/{EVENT_ID}
+ *
+ * 일정을 지운다. 되돌릴 수 없다.
+ *
+ * @method DELETE
+ * @auth 필요 (일정 작성자 또는 조직 관리자)
+ * @param ORG_ID 조직 식별자
+ * @param EVENT_ID  일정 식별자
+ * @returns 204 No Content
+ * @throws 401 세션 없음 또는 만료
+ * @throws 403 조직 멤버가 아니거나 작성자도 관리자도 아님
+ * @throws 404 존재하지 않는 조직 또는 일정
+ */
+export declare const DeleteEventRequest: never
+export type DeleteEventRequest = z.infer<typeof DeleteEventRequest>
+
+export declare const DeleteEventResponse: never
+export type DeleteEventResponse = z.infer<typeof DeleteEventResponse>
+
+export const DeleteEventContract = oc
+    .route({ method: 'DELETE', path: '/orgs/{orgId}/events/{eventId}', successStatus: 204, inputStructure: 'detailed' })
+    .input(z.object({ params: OrgEventParams }))
+
 // ---------------------------------------------------------------
 // 전체 계약 (서버의 implement(contract), 클라이언트의 OpenAPILink에 넘기는 값)
 // 경로의 /api 접두사는 서버 핸들러의 prefix와 클라이언트 link의 url에서 붙인다.
@@ -781,4 +856,6 @@ export const contract = {
     getEvent: GetEventContract,
     createEvent: CreateEventContract,
     updateEventStatus: UpdateEventStatusContract,
+    updateEvent: UpdateEventContract,
+    deleteEvent: DeleteEventContract,
 }

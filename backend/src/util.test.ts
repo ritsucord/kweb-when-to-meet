@@ -295,3 +295,49 @@ test('내 조직 목록과 역할 요약', () => {
     assert.deepEqual(U.listMembers(ctx, org.id, bob.id).map(m => [m.user.name, m.isAdmin]).sort(), [['alice', true], ['bob', false]])
     assert.deepEqual(U.getOrgRef(ctx, org.id, bob.id), { id: org.id, name: 'Org' })
 })
+
+test('일정 수정: 보낸 필드만 바뀌고, 합친 결과를 검증한다', () => {
+    const { ctx, alice, bob, org } = world()
+    const carol = U.createUser(ctx, { name: 'c', email: 'carol@x.com', password: 'pw-carol' })
+    const original = U.createEvent(ctx, org.id, bob.id, { ...event('lunch', 10), status: 'confirmed' })
+
+    const renamed = U.updateEvent(ctx, org.id, bob.id, original.id, { title: 'brunch' })
+    assert.deepEqual([renamed.title, renamed.start, renamed.end, renamed.status], ['brunch', original.start, original.end, 'confirmed'])
+    assert.deepEqual([...renamed.participants], [bob.id])
+
+    const moved = U.updateEvent(ctx, org.id, bob.id, original.id, { start: T('2026-11-10T00:30:00Z'), participants: [bob.id, alice.id] })
+    assert.deepEqual([moved.start, moved.end], [T('2026-11-10T00:30:00Z'), original.end])
+    assert.deepEqual([...moved.participants].sort(), [alice.id, bob.id].sort())
+    assert.equal(U.updateEvent(ctx, org.id, bob.id, original.id, { title: '' }).title, '', '빈 문자열은 제목을 지운다')
+    assert.equal(U.getEvent(ctx, org.id, bob.id, original.id).title, '')
+
+    expectCode(() => U.updateEvent(ctx, org.id, bob.id, original.id, { end: T('2026-11-10T00:00:00Z') }), 'invalid')
+    expectCode(() => U.updateEvent(ctx, org.id, bob.id, original.id, { participants: [carol.id] }), 'invalid')
+    assert.deepEqual(U.getEvent(ctx, org.id, bob.id, original.id).start, T('2026-11-10T00:30:00Z'), '실패한 수정은 반영되지 않는다')
+    expectCode(() => U.updateEvent(ctx, org.id, bob.id, 'nope', { title: 'x' }), 'not_found')
+})
+
+test('일정 수정·삭제: 작성자 또는 권한(기본은 관리자)이 있어야 한다', () => {
+    const { ctx, alice, bob, org } = world()
+    const carol = U.createUser(ctx, { name: 'c', email: 'carol@x.com', password: 'pw-carol' })
+    const bobs = U.createEvent(ctx, org.id, bob.id, event('bobs', 10))
+    const alices = U.createEvent(ctx, org.id, alice.id, event('alices', 11))
+
+    expectCode(() => U.updateEvent(ctx, org.id, bob.id, alices.id, { title: 'x' }), 'forbidden')
+    expectCode(() => U.deleteEvent(ctx, org.id, bob.id, alices.id), 'forbidden')
+    expectCode(() => U.updateEvent(ctx, org.id, carol.id, bobs.id, { title: 'x' }), 'forbidden', )
+    expectCode(() => U.deleteEvent(ctx, org.id, carol.id, bobs.id), 'forbidden')
+
+    assert.equal(U.updateEvent(ctx, org.id, alice.id, bobs.id, { title: 'by admin' }).title, 'by admin')
+    U.deleteEvent(ctx, org.id, alice.id, bobs.id)
+    U.deleteEvent(ctx, org.id, alice.id, alices.id)
+    assert.equal(U.listEvents(ctx, org.id, alice.id).length, 0)
+    expectCode(() => U.deleteEvent(ctx, org.id, alice.id, bobs.id), 'not_found')
+
+    // 권한을 받은 멤버는 남의 일정도 고치고 지울 수 있다.
+    const third = U.createEvent(ctx, org.id, alice.id, event('third', 12))
+    U.setOrgPermissions(ctx, org.id, alice.id, bob.id, new Set(['event.update', 'event.delete']))
+    assert.equal(U.updateEvent(ctx, org.id, bob.id, third.id, { title: 'by bob' }).title, 'by bob')
+    U.deleteEvent(ctx, org.id, bob.id, third.id)
+    assert.equal(U.listEvents(ctx, org.id, alice.id).length, 0)
+})
