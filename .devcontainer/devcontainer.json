@@ -3,10 +3,12 @@
 {
 	"name": "Node.js & TypeScript",
 	// Or use a Dockerfile or Docker Compose file. More info: https://containers.dev/guide/dockerfile
-	"image": "mcr.microsoft.com/devcontainers/typescript-node:5-24-trixie"
+	"image": "mcr.microsoft.com/devcontainers/typescript-node:5-24-trixie",
 
-	// Features to add to the dev container. More info: https://containers.dev/features.
-	// "features": {},
+	// 백엔드는 전역 Temporal(Node 26부터)을 쓰므로 이미지의 Node 24 위에 26을 설치한다.
+	"features": {
+		"ghcr.io/devcontainers/features/node:2.1.2": { "version": "26" }
+	}
 
 	// Use 'forwardPorts' to make a list of ports inside the container available locally.
 	// "forwardPorts": [],

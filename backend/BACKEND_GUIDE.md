@@ -14,7 +14,7 @@
 - 환경 변수: `PORT`(기본 3000), `DB_PATH`(기본 `backend/data/app.db`, 저장소에는 올라가지 않는다).
 - **백엔드는 `shared/dist`를 import한다.** `shared`의 스키마를 바꾸면 `npm run build:shared`를 먼저 실행해야 반영된다.
 - ESM + `verbatimModuleSyntax`라서 상대 경로 import에 `.js` 확장자를 쓰고, 타입만 가져올 때는 `import type`을 쓴다.
-- `Temporal`은 Node 내장 전역을 쓴다. (`DateTime = Temporal.Instant`)
+- 시각은 `Temporal.Instant`다. (`DateTime = Temporal.Instant`) 전역 `Temporal`은 **Node 26부터** 있어서 `backend/package.json`의 `engines`가 `>=26`이고, devcontainer는 이미지의 Node 24 위에 26을 설치한다. 그보다 낮은 Node에서는 가입 때 `Temporal is not defined`로 500이 난다.
 
 ## 계층
 

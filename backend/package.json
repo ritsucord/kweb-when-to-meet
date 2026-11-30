@@ -27,5 +27,8 @@
     "shared": "*"
   },
   "keywords": [],
-  "type": "module"
+  "type": "module",
+  "engines": {
+    "node": ">=26"
+  }
 }
